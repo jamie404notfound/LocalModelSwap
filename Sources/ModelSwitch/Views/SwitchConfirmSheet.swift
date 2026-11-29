@@ -12,7 +12,7 @@ struct SwitchConfirmSheet: View {
                     .font(.title2)
                     .foregroundStyle(.tint)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Switch Claude to")
+                    Text(data.titleLine)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Text(data.shortName)
@@ -53,9 +53,28 @@ struct SwitchConfirmSheet: View {
                     .foregroundStyle(.secondary)
             }
 
-            Text("Then the model is loaded and verified, and ~/.claude/settings.json is rewritten (backup kept). providers.json is not touched.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(data.writes.isEmpty
+                     ? "No agents enabled — only the load/unload will happen."
+                     : "After verification, these configs are rewritten (each backed up first):")
+                    .font(.caption)
+                    .foregroundStyle(data.writes.isEmpty ? .orange : .secondary)
+                ForEach(data.writes) { preview in
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("\(preview.target.label): \(preview.scope)")
+                            .font(.caption)
+                        ForEach(preview.files, id: \.self) { file in
+                            Text(file)
+                                .font(.caption2)
+                                .monospaced()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Text("Everything else in these files is preserved. providers.json and pi auth.json are never touched.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
 
             HStack {
                 Spacer()

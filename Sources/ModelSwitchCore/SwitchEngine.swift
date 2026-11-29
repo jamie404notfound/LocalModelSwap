@@ -17,7 +17,7 @@ public enum SwitchPhase: String, Sendable, Equatable {
         case .waitingUnload: return "Wait for unload"
         case .loading: return "Load"
         case .verifying: return "Verify"
-        case .writingSettings: return "Write Claude settings"
+        case .writingSettings: return "Write agent settings"
         case .done: return "Done"
         case .error: return "Failed"
         }
@@ -66,19 +66,24 @@ public struct SwitchRequest: Sendable {
     public var paths: AppPaths
     /// Explicit settings override; nil uses the provider's per-model default.
     public var contextTokens: String?
+    /// Agent configs written after a verified load. A disabled target is never
+    /// opened, only its files stay untouched.
+    public var targets: [AgentTarget: AgentTargetSettings]
 
     public init(
         server: InferenceServer,
         modelID: String,
         options: SwitchOptions = SwitchOptions(),
         paths: AppPaths,
-        contextTokens: String? = nil
+        contextTokens: String? = nil,
+        targets: [AgentTarget: AgentTargetSettings] = AgentTargetSettings.defaults
     ) {
         self.server = server
         self.modelID = modelID
         self.options = options
         self.paths = paths
         self.contextTokens = contextTokens
+        self.targets = targets
     }
 }
 
@@ -87,17 +92,27 @@ public struct SwitchSuccess: Sendable, Equatable {
     public let providerName: String
     public let model: ServerModel
     public let contextTokens: String
-    public let backup: URL?
+    /// One entry per enabled target, in `AgentTarget.allCases` order.
+    public let results: [AgentApplyResult]
     public let elapsed: TimeInterval
+
+    /// Claude Code's settings.json backup, when Claude was a write target.
+    public var backup: URL? {
+        results.first { $0.target == .claude }?.backups.first
+    }
 }
 
 public struct SwitchFailure: Sendable, Equatable {
     public let message: String
     public let backup: URL?
+    /// Writes that did land before the failure. Load succeeded, so these are
+    /// not rolled back; the message names every file's outcome.
+    public let results: [AgentApplyResult]
 
-    public init(message: String, backup: URL?) {
+    public init(message: String, backup: URL?, results: [AgentApplyResult] = []) {
         self.message = message
         self.backup = backup
+        self.results = results
     }
 }
 
@@ -196,17 +211,37 @@ public struct SwitchEngine {
             let effectiveContext = (context?.isEmpty == false ? context : nil)
                 ?? provider.contextTokens(for: target.id)
 
-            emit(.writingSettings, target.id, "updating ~/.claude/settings.json")
-            let env = SettingsMapping.environment(
+            var results: [AgentApplyResult] = []
+            var problems: [String] = []
+            let applyRequest = AgentApplyRequest(
                 provider: provider,
-                model: target.id,
+                modelID: target.id,
                 contextTokens: effectiveContext
             )
-            let settingsResult: SettingsApplyResult
-            do {
-                settingsResult = try SettingsStore(paths: request.paths).apply(providerEnv: env)
-            } catch {
-                return fail("settings: \(Self.describe(error))")
+            for agent in AgentTarget.allCases where request.targets[agent]?.enabled == true {
+                let settings = request.targets[agent] ?? .defaultValue(for: agent)
+                emit(.writingSettings, target.id, "updating \(agent.label)")
+                do {
+                    let writer = AgentTargets.writer(for: agent, claudePaths: request.paths, settings: settings)
+                    results.append(try writer.apply(applyRequest))
+                } catch {
+                    problems.append("\(agent.label): \(Self.describe(error))")
+                }
+            }
+            if !problems.isEmpty {
+                // Load already succeeded: writes that landed stand, and the
+                // message names every file so the user knows the exact state.
+                var message = "settings: " + problems.joined(separator: "; ")
+                let written = results.flatMap(\.writtenFiles)
+                if !written.isEmpty {
+                    message += " — already written: \(written.map(\.path).joined(separator: ", "))"
+                }
+                emit(.error, target.id, message)
+                return .failed(SwitchFailure(
+                    message: message,
+                    backup: results.last?.backups.last,
+                    results: results
+                ))
             }
 
             let elapsed = Date().timeIntervalSince(started)
@@ -216,7 +251,7 @@ public struct SwitchEngine {
                 providerName: provider.name,
                 model: finalRow,
                 contextTokens: effectiveContext,
-                backup: settingsResult.backupURL,
+                results: results,
                 elapsed: elapsed
             ))
         } catch is CancellationError {

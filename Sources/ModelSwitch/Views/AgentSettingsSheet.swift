@@ -2,20 +2,26 @@ import AppKit
 import ModelSwitchCore
 import SwiftUI
 
-/// Edits the live provider/model/context Claude Code reads from settings.json.
-/// This is the "only change model id and context window" path: the provider's
-/// URL/key/timeout come from the provider record and never change here.
-struct ClaudeSettingsSheet: View {
+/// Direct provider/model/context rewrite for the agent configs, without a
+/// server load or verification (the verified path is the switch flow). The
+/// provider's URL/key/timeout come from the provider record and never change
+/// here; each touched file is backed up first and unrelated keys preserved.
+struct AgentSettingsSheet: View {
     @Environment(AppModel.self) private var model
 
     @State private var providerID: String = ""
     @State private var modelID: String = ""
     @State private var contextTokens: String = ""
-    @State private var result: SettingsApplyResult?
+    @State private var selectedTargets: Set<AgentTarget> = Set(AgentTarget.allCases)
+    @State private var results: [AgentApplyResult]?
     @State private var errorMessage: String?
 
     private var provider: ProviderConfiguration? {
         model.provider(id: providerID)
+    }
+
+    private var orderedSelection: [AgentTarget] {
+        AgentTarget.allCases.filter { selectedTargets.contains($0) }
     }
 
     private var knownModelIDs: [String] {
@@ -34,8 +40,8 @@ struct ClaudeSettingsSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Claude Settings").font(.title2.weight(.semibold))
-            Text("Updates the env block of ~/.claude/settings.json. A backup is written first; restart Claude Code afterwards.")
+            Text("Agent Settings").font(.title2.weight(.semibold))
+            Text("Points the selected agents at a provider's model right now — no load, no verify. Backups first; other keys preserved.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
@@ -61,7 +67,7 @@ struct ClaudeSettingsSheet: View {
                     HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Model id").font(.caption).foregroundStyle(.secondary)
-                            TextField("ANTHROPIC_MODEL", text: $modelID)
+                            TextField("model id", text: $modelID)
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(.body, design: .monospaced))
                         }
@@ -86,7 +92,14 @@ struct ClaudeSettingsSheet: View {
                             .frame(width: 240)
                     }
 
-                    Text("Writes ANTHROPIC_MODEL, ANTHROPIC_SMALL_FAST_MODEL and CLAUDE_CODE_MAX_CONTEXT_TOKENS; base URL, key and timeout come from the provider.")
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Apply to").font(.caption).foregroundStyle(.secondary)
+                        ForEach(AgentTarget.allCases, id: \.self) { target in
+                            targetRow(target, provider: provider)
+                        }
+                    }
+
+                    Text("Claude: env block. Pi/OpenCode: providers.localswap-* block + default model. A not-detected tool's config is created fresh.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
 
@@ -97,11 +110,18 @@ struct ClaudeSettingsSheet: View {
                             .textSelection(.enabled)
                     }
 
-                    if let result {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Saved settings. Backup: \(result.backupURL.lastPathComponent)")
+                    if let results, !results.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Saved settings.")
                                 .font(.callout)
                                 .foregroundStyle(.green)
+                            ForEach(Array(results.enumerated()), id: \.offset) { _, result in
+                                Text("\(result.target.label): \(result.writtenFiles.map(\.path).joined(separator: ", ")) · backup \(result.backups.last?.lastPathComponent ?? "—")")
+                                    .font(.caption2)
+                                    .monospaced()
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                            }
                             RestartReminder()
                         }
                     }
@@ -118,7 +138,9 @@ struct ClaudeSettingsSheet: View {
                         Button("Save settings") { save() }
                             .buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction)
-                            .disabled(modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                      || selectedTargets.isEmpty
+                                      || model.isBusy)
                     }
                 }
             }
@@ -135,20 +157,66 @@ struct ClaudeSettingsSheet: View {
         .onAppear {
             let initial = model.selectedProvider ?? model.activeProvider ?? model.providersList.first
             providerID = initial?.id ?? ""
+            selectedTargets = Set(model.enabledTargets)
             applyProviderDefaults()
         }
     }
 
+    @ViewBuilder
+    private func targetRow(_ target: AgentTarget, provider: ProviderConfiguration) -> some View {
+        let status = model.agentStatus[target]
+        HStack(spacing: 8) {
+            Toggle(isOn: Binding(
+                get: { selectedTargets.contains(target) },
+                set: { on in
+                    if on { selectedTargets.insert(target) } else { selectedTargets.remove(target) }
+                    results = nil
+                    errorMessage = nil
+                }
+            )) {
+                Text(target.label).font(.callout)
+            }
+            .toggleStyle(.checkbox)
+
+            Spacer(minLength: 4)
+
+            if status?.installed == false && status?.binaryFound == false {
+                Text("tool not found — config will be created")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            } else if status?.installed == false {
+                Text("no config yet — will be created")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            } else if let snapshot = status?.snapshot, !snapshot.model.isEmpty {
+                Text(snapshot.model)
+                    .font(.caption2)
+                    .monospaced()
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            } else {
+                Text("not configured")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .help(target.scopeNote(toolProviderID: target == .claude ? nil : AgentProviderID.id(for: provider)))
+    }
+
     private func save() {
         do {
-            result = try model.applyClaudeSettings(
+            results = try model.applyAgentSettings(
                 providerID: providerID,
                 modelID: modelID,
-                contextTokens: contextTokens
+                contextTokens: contextTokens,
+                targets: orderedSelection
             )
             errorMessage = nil
         } catch {
-            errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            results = nil
+            errorMessage = (error as? APIError)?.message
+                ?? (error as? LocalizedError)?.errorDescription
+                ?? error.localizedDescription
         }
     }
 
@@ -169,7 +237,7 @@ struct ClaudeSettingsSheet: View {
 
         modelID = modelCandidate
         contextTokens = modelCandidate.isEmpty ? provider.normalizedDefaultContext : provider.contextTokens(for: modelCandidate)
-        result = nil
+        results = nil
         errorMessage = nil
     }
 }

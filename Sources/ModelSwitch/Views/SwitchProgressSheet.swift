@@ -38,7 +38,7 @@ struct SwitchProgressSheet: View {
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(run.kind == .unloadModel ? "Unloading a model" : "Switching Claude to a new model")
+                    Text(run.kind == .unloadModel ? "Unloading a model" : "Switching agents to a new model")
                         .font(.title3.weight(.semibold))
                     Text(run.phase.title).font(.caption).foregroundStyle(.secondary)
                 }
@@ -84,9 +84,26 @@ struct SwitchProgressSheet: View {
             LabeledContent("Provider", value: success.providerName)
             LabeledContent("Context", value: "\(success.contextTokens) tokens")
             LabeledContent("Load time", value: Format.duration(success.elapsed))
-            if let backup = success.backup {
-                LabeledContent("Backup") {
-                    Text(backup.lastPathComponent).font(.caption).monospaced()
+            if !success.results.isEmpty {
+                LabeledContent("Configs written") {
+                    VStack(alignment: .trailing, spacing: 4) {
+                        ForEach(Array(success.results.enumerated()), id: \.offset) { _, result in
+                            VStack(alignment: .trailing, spacing: 0) {
+                                Text(result.target.label).font(.caption)
+                                ForEach(result.writtenFiles, id: \.path) { file in
+                                    Text(file.path)
+                                        .font(.caption2)
+                                        .monospaced()
+                                        .foregroundStyle(.secondary)
+                                }
+                                if let backup = result.backups.last {
+                                    Text("backup: \(backup.lastPathComponent)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

@@ -37,8 +37,8 @@ struct MainWindowView: View {
                     SwitchProgressSheet()
                 case .providers:
                     ProviderSheet()
-                case .claudeSettings:
-                    ClaudeSettingsSheet()
+                case .agentSettings:
+                    AgentSettingsSheet()
                 }
             }
             .environment(model)
@@ -73,14 +73,15 @@ struct ServerSidebarView: View {
         .safeAreaInset(edge: .bottom) {
             VStack(alignment: .leading, spacing: 8) {
                 Divider()
-                Text("Claude settings").font(.caption).foregroundStyle(.secondary)
+                Text("Agent settings · switch targets").font(.caption).foregroundStyle(.secondary)
                 if let active = model.activeSettings, !active.baseURL.isEmpty || !active.model.isEmpty {
                     Text(activeProviderLabel(active))
-                        .font(.caption)
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                } else {
-                    Text("not recognized").font(.caption).foregroundStyle(.orange)
+                }
+                ForEach(AgentTarget.allCases, id: \.self) { target in
+                    AgentTargetRow(target: target)
                 }
                 HStack(spacing: 10) {
                     Button("Manage Providers…") {
@@ -89,8 +90,8 @@ struct ServerSidebarView: View {
                     .buttonStyle(.plain)
                     .font(.caption)
                     .foregroundStyle(.tint)
-                    Button("Claude Settings…") {
-                        model.openClaudeSettings()
+                    Button("Agent Settings…") {
+                        model.openAgentSettings()
                     }
                     .buttonStyle(.plain)
                     .font(.caption)
@@ -99,14 +100,14 @@ struct ServerSidebarView: View {
             }
             .padding(12)
         }
-        .frame(minWidth: 240, maxWidth: 300)
+        .frame(minWidth: 240, maxWidth: 320)
     }
 
     private func activeProviderLabel(_ active: ClaudeSettingsSnapshot) -> String {
         let provider = model.activeProvider
         let modelName = active.model.split(separator: "/").last.map(String.init) ?? active.model
         if let provider {
-            return "\(provider.name) · \(modelName) · \(Format.tokens(active.contextTokens))"
+            return "Claude: \(provider.name) · \(modelName) · \(Format.tokens(active.contextTokens))"
         }
         return "\(active.baseURL) · \(modelName)"
     }
@@ -127,6 +128,67 @@ struct ServerSidebarView: View {
 private enum SidebarSelection: Hashable {
     case all
     case server(String)
+}
+
+/// One switch-target row: enable toggle plus what the tool is pointed at now.
+private struct AgentTargetRow: View {
+    @Environment(AppModel.self) private var model
+    let target: AgentTarget
+
+    var body: some View {
+        let status = model.agentStatus[target]
+        let enabled = model.config?.targets[target]?.enabled ?? (target == .claude)
+
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 6) {
+                Toggle(isOn: Binding(
+                    get: { enabled },
+                    set: { model.setTargetEnabled(target, $0) }
+                )) {
+                    Text(target.label).font(.caption)
+                }
+                .toggleStyle(.checkbox)
+                .disabled(model.isBusy)
+
+                Spacer(minLength: 4)
+
+                if status == nil {
+                    Text("—").font(.caption2).foregroundStyle(.secondary)
+                } else if let snapshot = status?.snapshot, !snapshot.model.isEmpty {
+                    Text(shortName(snapshot.model))
+                        .font(.caption2)
+                        .monospaced()
+                        .foregroundStyle(enabled ? .primary : Color.secondary)
+                        .lineLimit(1)
+                        .help("\(snapshot.providerID ?? snapshot.baseURL) · \(snapshot.model)")
+                } else if status?.installed == true {
+                    Text("not configured").font(.caption2).foregroundStyle(.orange)
+                } else if status?.binaryFound == true {
+                    Text("no config yet").font(.caption2).foregroundStyle(.secondary)
+                } else {
+                    Text("not detected").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            if let warning = status?.warning, enabled {
+                Text(warning)
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+            }
+            if let advisory = status?.advisory, enabled {
+                Text(advisory)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+
+    private func shortName(_ modelID: String) -> String {
+        modelID.split(separator: "/").last.map(String.init) ?? modelID
+    }
 }
 
 private struct ProviderRow: View {
@@ -246,6 +308,15 @@ private struct WarningBanners: View {
         return "Claude settings use \(active.baseURL), which is not one of your providers."
     }
 
+    private var agentWarnings: [String] {
+        AgentTarget.allCases.compactMap { target in
+            guard model.config?.targets[target]?.enabled == true else { return nil }
+            let status = model.agentStatus[target]
+            if let warning = status?.warning { return warning }
+            return status?.advisory
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let message = model.refreshMessage {
@@ -253,6 +324,9 @@ private struct WarningBanners: View {
             }
             if let settingsError = model.settingsError {
                 Banner(message: "settings.json: \(settingsError)", color: .red)
+            }
+            ForEach(agentWarnings, id: \.self) { warning in
+                Banner(message: warning, color: .orange)
             }
             if let message = unrecognizedSettings {
                 Banner(message: message, color: .orange)
@@ -322,8 +396,8 @@ private struct FooterBar: View {
 
             Spacer()
 
-            Button("Claude Settings…") {
-                model.openClaudeSettings()
+            Button("Agent Settings…") {
+                model.openAgentSettings()
             }
             .font(.caption)
 
@@ -342,12 +416,27 @@ private struct FooterBar: View {
             Button {
                 model.requestSwitch()
             } label: {
-                Text("Switch Claude to \(model.selectedRow?.model.shortName ?? "…")")
+                Text(switchButtonTitle)
             }
             .buttonStyle(.borderedProminent)
             .disabled(model.selectedRow == nil || model.isRefreshing || model.servers.isEmpty)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
+    }
+
+    /// "Switch Claude to X" while only Claude is enabled; names the rest.
+    private var switchButtonTitle: String {
+        let name = model.selectedRow?.model.shortName ?? "…"
+        let targets = model.enabledTargets
+        let who: String
+        if targets.isEmpty {
+            who = "agents (none enabled)"
+        } else if targets == [.claude] {
+            who = "Claude"
+        } else {
+            who = targets.map(\.label).joined(separator: " + ")
+        }
+        return "Switch \(who) to \(name)"
     }
 }

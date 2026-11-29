@@ -38,6 +38,27 @@ struct TempClaudeDir {
     }
 }
 
+// MARK: - Generic temp dir + file helpers
+
+func makeTempDir(_ label: String) throws -> URL {
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("ModelSwitchTests-\(label)-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+}
+
+func writeTextFile(_ text: String, to url: URL, mode: Int = 0o644) throws {
+    try AtomicFile.write(Data(text.utf8), to: url, mode: mode)
+}
+
+func readTextFile(at url: URL) throws -> String {
+    String(decoding: try Data(contentsOf: url), as: UTF8.self)
+}
+
+func readJSONFile(at url: URL) throws -> JSONValue {
+    try JSONValue.parse(Data(contentsOf: url))
+}
+
 // MARK: - Fixture config
 
 enum TestConfig {

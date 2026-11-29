@@ -14,9 +14,29 @@ public enum Fixtures {
         "gemma-4-26B-A4B-it-oQ4e-mtp",
     ]
 
-    public static func prepare() throws -> AppPaths {
-        let support = FileManager.default.homeDirectoryForCurrentUser
+    /// Root holding every fixture dir: fake `.claude`, fake pi agent dir, fake
+    /// opencode config dir. The real `~/.pi` and `~/.config/opencode` are never
+    /// used in fixture mode.
+    public static var supportDir: URL {
+        FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/ModelSwitch/fixture", isDirectory: true)
+    }
+
+    public static func fixtureTargets(support: URL = Fixtures.supportDir) -> [AgentTarget: AgentTargetSettings] {
+        var targets = AgentTargetSettings.defaults
+        targets[.pi] = AgentTargetSettings(
+            enabled: true,
+            agentDir: support.appendingPathComponent("pi-agent", isDirectory: true).path
+        )
+        let opencodeURL = support
+            .appendingPathComponent("opencode", isDirectory: true)
+            .appendingPathComponent("opencode.json")
+        targets[.opencode] = AgentTargetSettings(enabled: true, configURL: opencodeURL.path)
+        return targets
+    }
+
+    public static func prepare() throws -> AppPaths {
+        let support = supportDir
         let paths = AppPaths(
             claudeDir: support.appendingPathComponent(".claude", isDirectory: true),
             appConfigURL: support.appendingPathComponent("model-switch.json", isDirectory: false)
@@ -25,7 +45,7 @@ public enum Fixtures {
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
 
         if !FileManager.default.fileExists(atPath: paths.appConfigURL.path) {
-            try makeConfig().save(to: paths.appConfigURL)
+            try makeConfig(targets: fixtureTargets(support: support)).save(to: paths.appConfigURL)
         }
 
         if !FileManager.default.fileExists(atPath: paths.settingsURL.path) {
@@ -38,9 +58,10 @@ public enum Fixtures {
         return paths
     }
 
-    public static func makeConfig() -> ModelSwitchConfig {
+    public static func makeConfig(
+        targets: [AgentTarget: AgentTargetSettings] = AgentTargetSettings.defaults
+    ) -> ModelSwitchConfig {
         return ModelSwitchConfig(
-            version: 1,
             providers: [
                 ProviderConfiguration(
                     id: "fixture-sushi",
@@ -62,6 +83,7 @@ public enum Fixtures {
                     manualModels: omlxModelIDs
                 ),
             ],
+            targets: targets,
             path: AppPaths.defaultConfigURL()
         )
     }

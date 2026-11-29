@@ -91,31 +91,10 @@ public struct SettingsStore: Sendable {
     }
 
     public func apply(providerEnv: JSONValue, now: Date = Date()) throws -> SettingsApplyResult {
-        let originalData: Data
-        let settingsMode: Int
-        if FileManager.default.fileExists(atPath: paths.settingsURL.path) {
-            originalData = try AtomicFile.read(paths.settingsURL)
-            settingsMode = AtomicFile.mode(of: paths.settingsURL) ?? 0o644
-        } else {
-            originalData = Data("{}".utf8)
-            settingsMode = 0o644
+        let edit = JSONFileEdit(backupsDir: paths.backupsDir)
+        let backup = try edit.edit(paths.settingsURL, now: now) { original in
+            try ProviderApplier.apply(settings: original, providerEnv: providerEnv)
         }
-
-        let original = try JSONValue.parse(originalData)
-        let rewritten = try ProviderApplier.apply(settings: original, providerEnv: providerEnv)
-
-        try paths.ensureClaudeLayout()
-
-        let stamp = Self.timestampFormatter.string(from: now)
-        let backup = paths.backupsDir.appendingPathComponent("settings.json.\(stamp).bak")
-        try AtomicFile.write(originalData, to: backup, mode: settingsMode)
-
-        var output = try rewritten.serializedData(pretty: true, sortedKeys: false)
-        output.append(0x0A)
-        try AtomicFile.write(output, to: paths.settingsURL, mode: settingsMode)
-
-        Self.pruneBackups(in: paths.backupsDir, keep: 20)
-
         return SettingsApplyResult(
             backupURL: backup,
             newModelID: providerEnv["ANTHROPIC_MODEL"]?.stringValue
@@ -123,21 +102,8 @@ public struct SettingsStore: Sendable {
     }
 
     public static func pruneBackups(in directory: URL, keep: Int) {
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
-        let backups = names
-            .filter { $0.hasPrefix("settings.json.") && $0.hasSuffix(".bak") }
-            .sorted()
-        guard backups.count > keep else { return }
-        for name in backups.prefix(backups.count - keep) {
-            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
-        }
+        JSONFileEdit.pruneBackups(in: directory, file: "settings.json", keep: keep)
     }
 
-    public static let timestampFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = .current
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
-        return formatter
-    }()
+    public static let timestampFormatter: DateFormatter = JSONFileEdit.timestampFormatter
 }
