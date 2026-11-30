@@ -37,20 +37,20 @@ public struct AgentStatus: Sendable, Equatable {
 /// alone. GUI processes get a short PATH, so the common user install dirs are
 /// always searched too.
 public enum AgentToolLocator {
-    public static func binaryNames(for target: AgentTarget) -> [String] {
+    public static func binaryName(for target: AgentTarget) -> String {
         switch target {
-        case .claude: return ["claude"]
-        case .pi: return ["pi"]
-        case .opencode: return ["opencode"]
+        case .claude: return "claude"
+        case .pi: return "pi"
+        case .opencode: return "opencode"
         }
     }
 
     public static func findBinary(
         for target: AgentTarget,
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        extraDirs: [String]? = nil,
-        fileManager: FileManager = .default
+        extraDirs: [String]? = nil
     ) -> URL? {
+        let fileManager = FileManager.default
         let home = fileManager.homeDirectoryForCurrentUser
         var dirs = (environment["PATH"] ?? "")
             .split(separator: ":")
@@ -61,12 +61,11 @@ public enum AgentToolLocator {
             "/usr/local/bin",
             "/opt/homebrew/bin",
         ]
-        for name in binaryNames(for: target) {
-            for dir in dirs {
-                let url = URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent(name)
-                if fileManager.isExecutableFile(atPath: url.path) {
-                    return url
-                }
+        let name = binaryName(for: target)
+        for dir in dirs {
+            let url = URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent(name)
+            if fileManager.isExecutableFile(atPath: url.path) {
+                return url
             }
         }
         return nil

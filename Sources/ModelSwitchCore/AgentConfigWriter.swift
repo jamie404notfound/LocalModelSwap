@@ -188,7 +188,8 @@ public struct AgentTargetSettings: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        // A hand-written entry without "enabled" stays opted-out (spec rule 1).
+        enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
         agentDir = try container.decodeIfPresent(String.self, forKey: .agentDir)
         configURL = try container.decodeIfPresent(String.self, forKey: .configURL)
     }

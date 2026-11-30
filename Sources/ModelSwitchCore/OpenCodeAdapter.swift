@@ -29,14 +29,16 @@ public struct OpenCodePaths: Sendable, Equatable {
 
     /// Resolve at call time: explicit override → existing `.json` → existing
     /// `.jsonc` → create `.json`.
-    public func resolvedConfigURL(fileManager: FileManager = .default) -> URL {
+    public func resolvedConfigURL() -> URL {
         if let explicitConfigURL { return explicitConfigURL }
+        let fileManager = FileManager.default
         let plain = configDir.appendingPathComponent("opencode.json")
         if fileManager.fileExists(atPath: plain.path) { return plain }
         let jsonc = configDir.appendingPathComponent("opencode.jsonc")
         if fileManager.fileExists(atPath: jsonc.path) { return jsonc }
         return plain
     }
+
 
     public var backupsDir: URL {
         configDir.appendingPathComponent("backups", isDirectory: true)
@@ -82,23 +84,16 @@ public struct OpenCodeAdapter: AgentConfigWriter {
         let edit = JSONFileEdit(backupsDir: paths.backupsDir)
         let provider = request.provider
 
-        let backup: URL
-        do {
-            backup = try edit.edit(url) { root in
-                try Self.mergedConfig(
-                    root,
-                    toolID: toolID,
-                    name: provider.name,
-                    baseURL: OpenAIDialect.baseURL(for: provider),
-                    apiKey: provider.apiKey,
-                    modelID: request.modelID,
-                    context: context
-                )
-            }
-        } catch let error as JSONParseError {
-            throw AgentFileError.decodeFailure(url, error)
-        } catch let failure as FileFailure {
-            throw APIError.decoding(failure.localizedDescription)
+        let backup = try edit.edit(url) { root in
+            try Self.mergedConfig(
+                root,
+                toolID: toolID,
+                name: provider.name,
+                baseURL: OpenAIDialect.baseURL(for: provider),
+                apiKey: provider.apiKey,
+                modelID: request.modelID,
+                context: context
+            )
         }
 
         return AgentApplyResult(

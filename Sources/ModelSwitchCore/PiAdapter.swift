@@ -83,30 +83,22 @@ public struct PiAdapter: AgentConfigWriter {
 
         var written: [URL] = []
         var backups: [URL] = []
-        do {
-            backups.append(try edit.edit(paths.modelsURL) { root in
-                try Self.mergedModelsConfig(
-                    root,
-                    toolID: toolID,
-                    name: request.provider.name,
-                    baseURL: baseURL,
-                    apiKey: request.provider.apiKey,
-                    modelID: request.modelID,
-                    context: context
-                )
-            })
-            written.append(paths.modelsURL)
-            backups.append(try edit.edit(paths.settingsURL) { root in
-                try Self.mergedSettings(root, toolID: toolID, modelID: request.modelID)
-            })
-            written.append(paths.settingsURL)
-        } catch let error as JSONParseError {
-            // Which file failed is not on the error; report the one not yet written.
-            let failed = written.isEmpty ? paths.modelsURL : paths.settingsURL
-            throw AgentFileError.decodeFailure(failed, error)
-        } catch let failure as FileFailure {
-            throw APIError.decoding(failure.localizedDescription)
-        }
+        backups.append(try edit.edit(paths.modelsURL) { root in
+            try Self.mergedModelsConfig(
+                root,
+                toolID: toolID,
+                name: request.provider.name,
+                baseURL: baseURL,
+                apiKey: request.provider.apiKey,
+                modelID: request.modelID,
+                context: context
+            )
+        })
+        written.append(paths.modelsURL)
+        backups.append(try edit.edit(paths.settingsURL) { root in
+            try Self.mergedSettings(root, toolID: toolID, modelID: request.modelID)
+        })
+        written.append(paths.settingsURL)
 
         return AgentApplyResult(
             target: .pi,

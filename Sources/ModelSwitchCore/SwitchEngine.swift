@@ -95,11 +95,6 @@ public struct SwitchSuccess: Sendable, Equatable {
     /// One entry per enabled target, in `AgentTarget.allCases` order.
     public let results: [AgentApplyResult]
     public let elapsed: TimeInterval
-
-    /// Claude Code's settings.json backup, when Claude was a write target.
-    public var backup: URL? {
-        results.first { $0.target == .claude }?.backups.first
-    }
 }
 
 public struct SwitchFailure: Sendable, Equatable {

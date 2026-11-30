@@ -152,7 +152,7 @@ final class SettingsStoreTests: XCTestCase {
             let name = String(format: "settings.json.202601%02d-000000.bak", day)
             try Data("{}".utf8).write(to: dir.paths.backupsDir.appendingPathComponent(name))
         }
-        SettingsStore.pruneBackups(in: dir.paths.backupsDir, keep: 20)
+        JSONFileEdit.pruneBackups(in: dir.paths.backupsDir, file: "settings.json", keep: 20)
         let remaining = try FileManager.default.contentsOfDirectory(atPath: dir.paths.backupsDir.path).sorted()
         XCTAssertEqual(remaining.count, 20)
         XCTAssertEqual(remaining.first, "settings.json.20260106-000000.bak")

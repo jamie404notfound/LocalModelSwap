@@ -181,6 +181,29 @@ final class PiAdapterTests: XCTestCase {
         )
     }
 
+    func testBrokenSettingsJSONNamesSettingsFileAfterModelsWritten() throws {
+        // models.json is fine, so it lands first; settings.json has comments
+        // and must be the file the error names (proven by the backup count).
+        let settingsURL = agentDir.appendingPathComponent("settings.json")
+        let broken = """
+        { // themed
+          "theme": "dark"
+        }
+        """
+        try writeTextFile(broken, to: settingsURL)
+
+        do {
+            _ = try adapter().apply(request())
+            XCTFail("expected refusal")
+        } catch APIError.decoding(let message) {
+            XCTAssertTrue(message.contains("settings.json"))
+            XCTAssertTrue(message.contains("not plain JSON"))
+        }
+        let models = try readJSONFile(at: agentDir.appendingPathComponent("models.json"))
+        XCTAssertNotNil(models["providers"]?["localswap-sushi"])
+        XCTAssertEqual(try readTextFile(at: settingsURL), broken)
+    }
+
     // MARK: Snapshot / install
 
     func testSnapshotAfterApply() throws {

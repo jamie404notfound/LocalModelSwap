@@ -101,9 +101,4 @@ public struct SettingsStore: Sendable {
         )
     }
 
-    public static func pruneBackups(in directory: URL, keep: Int) {
-        JSONFileEdit.pruneBackups(in: directory, file: "settings.json", keep: keep)
-    }
-
-    public static let timestampFormatter: DateFormatter = JSONFileEdit.timestampFormatter
 }

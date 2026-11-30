@@ -65,7 +65,7 @@ final class MultiTargetSwitchTests: XCTestCase {
             return XCTFail("expected success, got \(outcome)")
         }
         XCTAssertEqual(success.results.map(\.target), [.claude, .pi, .opencode])
-        XCTAssertNotNil(success.backup) // claude backup still reachable
+        XCTAssertNotNil(success.results.first { $0.target == .claude }?.backups.first)
 
         let settings = try readJSONFile(at: dir.paths.settingsURL)
         XCTAssertEqual(settings["env"]?["ANTHROPIC_MODEL"]?.stringValue, "C")

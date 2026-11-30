@@ -3,25 +3,37 @@ import Foundation
 /// The shared read → transform → backup → atomic-write cycle behind every
 /// agent config rewrite. Backups land in one directory per tool, are named
 /// `<file>.<yyyyMMdd-HHmmss>.bak`, and the directory is pruned to the newest
-/// `keepBackups` entries of the edited file. File mode is preserved.
+/// 20 entries of the edited file. File mode is preserved. Parse and IO
+/// failures are rethrown as an actionable error naming the file being edited.
 public struct JSONFileEdit: Sendable {
     public let backupsDir: URL
-    public let keepBackups: Int
 
-    public init(backupsDir: URL, keepBackups: Int = 20) {
+    public init(backupsDir: URL) {
         self.backupsDir = backupsDir
-        self.keepBackups = keepBackups
     }
 
-    /// Reads `url` (or `defaultDocument` when absent), applies `transform`,
-    /// backs up the original bytes, and writes the result pretty-printed with
-    /// a trailing newline. Returns the backup URL. On transform or parse
-    /// failure nothing is created or written.
+    /// Reads `url` (or `{}` when absent), applies `transform`, backs up the
+    /// original bytes, and writes the result pretty-printed with a trailing
+    /// newline. Returns the backup URL. On transform or parse failure nothing
+    /// is created or written.
     @discardableResult
     public func edit(
         _ url: URL,
-        defaultDocument: Data = Data("{}".utf8),
         now: Date = Date(),
+        transform: (JSONValue) throws -> JSONValue
+    ) throws -> URL {
+        do {
+            return try rewrite(url, now: now, transform: transform)
+        } catch let error as JSONParseError {
+            throw AgentFileError.decodeFailure(url, error)
+        } catch let failure as FileFailure {
+            throw APIError.decoding(failure.localizedDescription)
+        }
+    }
+
+    private func rewrite(
+        _ url: URL,
+        now: Date,
         transform: (JSONValue) throws -> JSONValue
     ) throws -> URL {
         let originalData: Data
@@ -30,7 +42,7 @@ public struct JSONFileEdit: Sendable {
             originalData = try AtomicFile.read(url)
             fileMode = AtomicFile.mode(of: url) ?? 0o644
         } else {
-            originalData = defaultDocument
+            originalData = Data("{}".utf8)
             fileMode = 0o644
         }
 
@@ -51,7 +63,7 @@ public struct JSONFileEdit: Sendable {
         output.append(0x0A)
         try AtomicFile.write(output, to: url, mode: fileMode)
 
-        Self.pruneBackups(in: backupsDir, file: url.lastPathComponent, keep: keepBackups)
+        Self.pruneBackups(in: backupsDir, file: url.lastPathComponent, keep: 20)
         return backup
     }
 
@@ -80,16 +92,10 @@ public struct JSONFileEdit: Sendable {
 /// Pi and OpenCode both accept JSONC; we do not, so a commented file must be
 /// converted by the user instead of being silently stripped.
 public enum AgentFileError {
-    public static func decodeFailure(_ url: URL, _ error: Error) -> APIError {
-        if error is JSONParseError {
-            return APIError.decoding(
-                "\(url.path) is not plain JSON (comments or trailing commas are not rewritten). "
-                    + "Convert it to plain JSON first. \((error as? JSONParseError)?.message ?? "")"
-            )
-        }
-        if let failure = error as? FileFailure {
-            return APIError.decoding(failure.localizedDescription)
-        }
-        return APIError.decoding("\(url.path): \(error.localizedDescription)")
+    public static func decodeFailure(_ url: URL, _ error: JSONParseError) -> APIError {
+        APIError.decoding(
+            "\(url.path) is not plain JSON (comments or trailing commas are not rewritten). "
+                + "Convert it to plain JSON first. \(error.message)"
+        )
     }
 }

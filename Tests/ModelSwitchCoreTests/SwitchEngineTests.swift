@@ -54,7 +54,7 @@ final class SwitchEngineTests: XCTestCase {
         XCTAssertEqual(success.model.id, "C")
         XCTAssertEqual(success.providerName, "sushi")
         XCTAssertEqual(success.contextTokens, "962000")
-        XCTAssertNotNil(success.backup)
+        XCTAssertNotNil(success.results.first { $0.target == .claude }?.backups.first)
         XCTAssertGreaterThanOrEqual(success.elapsed, 0)
 
         let settings = try JSONValue.parse(try Data(contentsOf: dir.paths.settingsURL))
