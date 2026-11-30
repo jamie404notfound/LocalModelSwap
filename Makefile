@@ -2,6 +2,14 @@ XCODE_DEVELOPER_DIR ?= /Applications/Xcode.app/Contents/Developer
 PREFIX ?= $(HOME)/Applications
 APP := build/Model Switch.app
 
+# macOS 27's SDK declares SwiftUI's property wrappers as macros implemented
+# by Xcode's SwiftUIMacros plugin. With Command Line Tools only, build against
+# a compatible SDK instead (see tools/select-sdk.sh).
+SELECTED_SDKROOT := $(shell ./tools/select-sdk.sh)
+ifneq ($(SELECTED_SDKROOT),)
+export SDKROOT := $(SELECTED_SDKROOT)
+endif
+
 .PHONY: build test app icon run run-fixture fixture install clean help
 
 build:

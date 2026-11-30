@@ -5,6 +5,15 @@ import Observation
 
 // MARK: - Sheet payloads
 
+/// One line of the confirm sheet: what this target's write will touch.
+struct TargetWritePreview: Identifiable, Sendable {
+    let target: AgentTarget
+    let files: [String]
+    let scope: String
+
+    var id: AgentTarget { target }
+}
+
 struct SwitchConfirmData: Identifiable, Sendable {
     let id = UUID()
     let server: InferenceServer
@@ -13,9 +22,18 @@ struct SwitchConfirmData: Identifiable, Sendable {
     let contextTokens: String
     let evictions: [ServerModel]
     let keepOthers: Bool
+    /// Enabled agent targets, in write order.
+    let writes: [TargetWritePreview]
 
     var shortName: String {
         modelID.split(separator: "/").last.map(String.init) ?? modelID
+    }
+
+    var titleLine: String {
+        let targets = writes.map(\.target)
+        if targets.isEmpty { return "Switch (no agents enabled)" }
+        if targets == [.claude] { return "Switch Claude to" }
+        return "Switch agents to"
     }
 }
 
@@ -35,7 +53,7 @@ enum AppSheet: Identifiable {
     case unloadConfirm(UnloadConfirmData)
     case progress
     case providers
-    case claudeSettings
+    case agentSettings
 
     var id: String {
         switch self {
@@ -43,7 +61,7 @@ enum AppSheet: Identifiable {
         case .unloadConfirm(let data): return "unload-confirm-\(data.id.uuidString)"
         case .progress: return "progress"
         case .providers: return "providers"
-        case .claudeSettings: return "claude-settings"
+        case .agentSettings: return "agent-settings"
         }
     }
 }
@@ -117,6 +135,9 @@ final class AppModel {
     var settingsError: String?
     var localOverrideKeys: [String] = []
 
+    /// Per-agent-target readout (installed, current model, blocking warning).
+    var agentStatus: [AgentTarget: AgentStatus] = [:]
+
     var selectedServerID: String?
     var selectedModel: ModelRef?
     var query: String = ""
@@ -188,6 +209,16 @@ final class AppModel {
                 settingsError = error.localizedDescription
             }
             localOverrideKeys = settingsStore.localEnvKeys().filter { ClaudeEnv.knownKeys.contains($0) }
+
+            var statuses: [AgentTarget: AgentStatus] = [:]
+            for target in AgentTarget.allCases {
+                statuses[target] = AgentDiagnostics.status(
+                    for: target,
+                    claudePaths: paths,
+                    settings: loadedConfig.targets[target] ?? .defaultValue(for: target)
+                )
+            }
+            agentStatus = statuses
 
             let discovered: [InferenceServer]
             if fixtureMode {
@@ -275,6 +306,7 @@ final class AppModel {
             modelsByServer = [:]
             healthByServer = [:]
             errorsByServer = [:]
+            agentStatus = [:]
             if case FileFailure.notFound = error {
                 refreshMessage = "No ~/.model-switch.json and no providers.json to import. Add a provider."
             } else {
@@ -330,7 +362,6 @@ final class AppModel {
 
         kindCache.merge(newKinds) { _, new in new }
         let config = ModelSwitchConfig(
-            version: 1,
             providers: providers.sorted {
                 $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
             },
@@ -487,7 +518,8 @@ final class AppModel {
             providerName: provider.name,
             contextTokens: provider.contextTokens(for: row.model.id),
             evictions: evictionsForSelection(),
-            keepOthers: keepOthers
+            keepOthers: keepOthers,
+            writes: writePreviews(for: provider)
         )
 
         if data.evictions.isEmpty {
@@ -513,7 +545,8 @@ final class AppModel {
             providerName: server.provider.name,
             contextTokens: server.provider.contextTokens(for: modelID),
             evictions: evictions,
-            keepOthers: keepOthers
+            keepOthers: keepOthers,
+            writes: writePreviews(for: server.provider)
         )
 
         if evictions.isEmpty {
@@ -543,7 +576,8 @@ final class AppModel {
             modelID: data.modelID,
             options: options,
             paths: paths,
-            contextTokens: data.contextTokens
+            contextTokens: data.contextTokens,
+            targets: config?.targets ?? AgentTargetSettings.defaults
         )
 
         switchTask = Task { @MainActor [weak self] in
@@ -603,6 +637,11 @@ final class AppModel {
     }
 
     // MARK: Unload
+
+    /// True while a scan or a switch run is in flight; blocks config edits.
+    var isBusy: Bool {
+        isRefreshing || (switchRun.map { !$0.isFinished } ?? false)
+    }
 
     var canUnloadSelected: Bool {
         guard let row = selectedRow, row.model.loaded, !isRefreshing else { return false }
@@ -669,8 +708,41 @@ final class AppModel {
         sheet = .providers
     }
 
-    func openClaudeSettings() {
-        sheet = .claudeSettings
+    func openAgentSettings() {
+        sheet = .agentSettings
+    }
+
+    var enabledTargets: [AgentTarget] {
+        config?.enabledTargets ?? [.claude]
+    }
+
+    /// Turn a switch target on/off and persist the registry immediately.
+    func setTargetEnabled(_ target: AgentTarget, _ enabled: Bool) {
+        guard var config, (config.targets[target] ?? .defaultValue(for: target)).enabled != enabled else { return }
+        var settings = config.targets[target] ?? .defaultValue(for: target)
+        settings.enabled = enabled
+        config.targets[target] = settings
+        do {
+            try config.save()
+            self.config = config
+        } catch {
+            refreshMessage = "Could not save ~/.model-switch.json: \(error.localizedDescription)"
+        }
+    }
+
+    /// What each enabled target's write will touch, for the confirm sheet.
+    func writePreviews(for provider: ProviderConfiguration) -> [TargetWritePreview] {
+        guard let config else { return [] }
+        let toolID = AgentProviderID.id(for: provider)
+        return config.enabledTargets.map { target in
+            let settings = config.targets[target] ?? .defaultValue(for: target)
+            let writer = AgentTargets.writer(for: target, claudePaths: paths, settings: settings)
+            return TargetWritePreview(
+                target: target,
+                files: writer.configFiles.map(\.path),
+                scope: target.scopeNote(toolProviderID: target == .claude ? nil : toolID)
+            )
+        }
     }
 
     func provider(id: String) -> ProviderConfiguration? {
@@ -711,6 +783,27 @@ final class AppModel {
                 } catch {
                     throw APIError.server("Provider saved, but settings.json failed: \(error.localizedDescription)")
                 }
+
+                // The other enabled agents point at this same provider:
+                // refresh their blocks with the active model.
+                let context = provider.contextTokens(for: active.model)
+                var failed: [String] = []
+                for target in enabledTargets where target != .claude {
+                    let settings = config.targets[target] ?? .defaultValue(for: target)
+                    let writer = AgentTargets.writer(for: target, claudePaths: paths, settings: settings)
+                    do {
+                        _ = try writer.apply(
+                            AgentApplyRequest(provider: provider, modelID: active.model, contextTokens: context)
+                        )
+                    } catch {
+                        failed.append("\(target.label): \((error as? APIError)?.message ?? error.localizedDescription)")
+                    }
+                }
+                if !failed.isEmpty {
+                    throw APIError.server(
+                        "Provider saved, Claude settings updated, but: \(failed.joined(separator: "; "))"
+                    )
+                }
             } else {
                 status = "Provider saved."
             }
@@ -741,17 +834,22 @@ final class AppModel {
         }
     }
 
-    // MARK: Claude settings direct edit
+    // MARK: Agent settings direct edit
 
-    func applyClaudeSettings(
+    /// Rewrite agent configs without going through the server (the verified
+    /// load path is `startSwitch`). Writes every requested target; a failure
+    /// names each file's outcome and earlier writes stand.
+    func applyAgentSettings(
         providerID: String,
         modelID: String,
-        contextTokens: String
-    ) throws -> SettingsApplyResult {
+        contextTokens: String,
+        targets: [AgentTarget]
+    ) throws -> [AgentApplyResult] {
         guard var config = config,
               var provider = config.provider(id: providerID) else {
             throw APIError.server("Provider not found")
         }
+        guard !targets.isEmpty else { throw APIError.server("Pick at least one agent to write") }
 
         let model = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !model.isEmpty else { throw APIError.server("Model id is required") }
@@ -761,12 +859,26 @@ final class AppModel {
             throw APIError.server("Context window must be a number")
         }
 
-        let env = SettingsMapping.environment(
-            provider: provider,
-            model: model,
-            contextTokens: context.isEmpty ? nil : context
-        )
-        let result = try SettingsStore(paths: paths).apply(providerEnv: env)
+        let applyRequest = AgentApplyRequest(provider: provider, modelID: model, contextTokens: context)
+        var results: [AgentApplyResult] = []
+        var problems: [String] = []
+        for target in AgentTarget.allCases where targets.contains(target) {
+            let settings = config.targets[target] ?? .defaultValue(for: target)
+            let writer = AgentTargets.writer(for: target, claudePaths: paths, settings: settings)
+            do {
+                results.append(try writer.apply(applyRequest))
+            } catch {
+                problems.append("\(target.label): \((error as? APIError)?.message ?? error.localizedDescription)")
+            }
+        }
+        if !problems.isEmpty {
+            var message = problems.joined(separator: "; ")
+            let written = results.flatMap(\.writtenFiles)
+            if !written.isEmpty {
+                message += " — already written: \(written.map(\.path).joined(separator: ", "))"
+            }
+            throw APIError.server(message)
+        }
 
         if context.isEmpty {
             provider.modelOverrides.removeValue(forKey: model)
@@ -785,10 +897,13 @@ final class AppModel {
         Task { @MainActor [weak self] in
             await self?.refreshAll()
         }
-        return result
+        return results
     }
 
+    /// One line per agent enabled in the registry.
     var restartReminder: String {
-        "Restart Claude Code (or open a new session) to apply."
+        let targets = enabledTargets
+        if targets.isEmpty { return "Nothing enabled to write — no restart needed." }
+        return targets.map(\.restartNote).joined(separator: "\n")
     }
 }

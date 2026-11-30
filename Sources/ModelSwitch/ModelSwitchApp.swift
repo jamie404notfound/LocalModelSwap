@@ -19,8 +19,8 @@ struct ModelSwitchApp: App {
                 }
                 .keyboardShortcut("r", modifiers: .command)
 
-                Button("Claude Settings…") {
-                    model.openClaudeSettings()
+                Button("Agent Settings…") {
+                    model.openAgentSettings()
                 }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
 
@@ -54,6 +54,11 @@ struct MenuBarView: View {
 
         if let active = model.activeSettings, !active.model.isEmpty {
             Text("Claude: \(model.activeProvider?.name ?? active.baseURL) · \(active.model.split(separator: "/").last ?? "")")
+        }
+        ForEach(model.enabledTargets.filter { $0 != .claude }, id: \.self) { target in
+            if let snapshot = model.agentStatus[target]?.snapshot {
+                Text("\(target.label): \(snapshot.model.split(separator: "/").last ?? "")")
+            }
         }
 
         Divider()
@@ -94,10 +99,10 @@ struct MenuBarView: View {
             NSApp.activate(ignoringOtherApps: true)
             model.openProviders()
         }
-        Button("Claude Settings…") {
+        Button("Agent Settings…") {
             openWindow(id: "main")
             NSApp.activate(ignoringOtherApps: true)
-            model.openClaudeSettings()
+            model.openAgentSettings()
         }
         Button("Refresh") {
             Task { await model.refreshAll() }

@@ -3,6 +3,17 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# macOS 27's SDK and stand-alone Command Line Tools can't expand SwiftUI's
+# macro-based property wrappers (see tools/select-sdk.sh). Fall back to a
+# compatible SDK unless the caller picked one explicitly.
+if [ -z "${SDKROOT:-}" ]; then
+    fallback_sdk="$(./tools/select-sdk.sh)"
+    if [ -n "$fallback_sdk" ]; then
+        export SDKROOT="$fallback_sdk"
+        echo "note: default macOS SDK needs Xcode's SwiftUIMacros plugin; building with $SDKROOT" >&2
+    fi
+fi
+
 swift build -c release --product ModelSwitch
 
 APP="build/Model Switch.app"

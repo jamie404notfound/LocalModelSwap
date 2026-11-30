@@ -147,37 +147,70 @@ public struct ProviderConfiguration: Identifiable, Codable, Equatable, Sendable 
 
 /// `~/.model-switch.json` — Model Switch's own registry, independent of cps's
 /// providers.json (which is read once for import and never written).
+/// Schema v2 adds `targets`; a v1 file (no `targets`) migrates to the
+/// Claude-Code-only defaults on load and is rewritten as v2 on save.
 public struct ModelSwitchConfig: Equatable, Sendable {
+    /// Version this code writes. The stored `version` field keeps whatever the
+    /// file said until the next save.
+    public static let schemaVersion = 2
+
     public var version: Int
     public var providers: [ProviderConfiguration]
+    public var targets: [AgentTarget: AgentTargetSettings]
     public var path: URL
 
     public init(
-        version: Int = 1,
+        version: Int = ModelSwitchConfig.schemaVersion,
         providers: [ProviderConfiguration] = [],
+        targets: [AgentTarget: AgentTargetSettings] = AgentTargetSettings.defaults,
         path: URL = AppPaths.defaultConfigURL()
     ) {
         self.version = version
         self.providers = providers
+        self.targets = targets
         self.path = path
     }
 
     private struct StoredConfig: Codable {
         var version: Int
         var providers: [ProviderConfiguration]
+        var targets: [String: AgentTargetSettings]?
     }
 
     public static func load(from url: URL) throws -> ModelSwitchConfig {
         let data = try AtomicFile.read(url)
         let stored = try JSONDecoder().decode(StoredConfig.self, from: data)
-        return ModelSwitchConfig(version: stored.version, providers: stored.providers, path: url)
+        var targets = AgentTargetSettings.defaults
+        for (key, value) in stored.targets ?? [:] {
+            // Unknown target ids belong to future versions; ignore them here.
+            if let target = AgentTarget(rawValue: key) {
+                targets[target] = value
+            }
+        }
+        return ModelSwitchConfig(
+            version: stored.version,
+            providers: stored.providers,
+            targets: targets,
+            path: url
+        )
+    }
+
+    /// Enabled targets in fixed display order (Claude → Pi → OpenCode).
+    public var enabledTargets: [AgentTarget] {
+        AgentTarget.allCases.filter { targets[$0]?.enabled ?? false }
     }
 
     public func save(to url: URL? = nil, mode: Int = 0o600) throws {
         let target = url ?? path
+        var storedTargets: [String: AgentTargetSettings] = [:]
+        for agent in AgentTarget.allCases {
+            storedTargets[agent.rawValue] = targets[agent] ?? .defaultValue(for: agent)
+        }
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
-        var data = try encoder.encode(StoredConfig(version: version, providers: providers))
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        var data = try encoder.encode(
+            StoredConfig(version: Self.schemaVersion, providers: providers, targets: storedTargets)
+        )
         data.append(0x0A)
         try AtomicFile.write(data, to: target, mode: mode)
     }
